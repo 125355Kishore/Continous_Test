@@ -1,0 +1,173 @@
+.heatmap-container {
+  background: white;
+  border-radius: 12px;
+  padding: 2rem;
+  margin-bottom: 2rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.heatmap-container h3 {
+  margin-bottom: 1.5rem;
+  color: #333;
+  font-size: 1.5rem;
+}
+
+.heatmap-legend {
+  display: flex;
+  gap: 2rem;
+  margin-bottom: 1.5rem;
+  padding: 1rem;
+  background: #f8f9fa;
+  border-radius: 8px;
+  flex-wrap: wrap;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+}
+
+.legend-box {
+  width: 30px;
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid #ddd;
+}
+
+.heatmap-scroll {
+  overflow-x: auto;
+  margin-bottom: 1.5rem;
+}
+
+.heatmap-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 4px;
+  min-width: 600px;
+}
+
+.heatmap-table th {
+  background: #1a1a2e;
+  color: white;
+  padding: 1rem;
+  text-align: left;
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.feature-header {
+  min-width: 200px;
+  position: sticky;
+  left: 0;
+  z-index: 20;
+}
+
+.requirement-header {
+  min-width: 180px;
+  text-align: center;
+}
+
+.feature-name {
+  background: #f8f9fa;
+  padding: 1rem;
+  font-weight: 600;
+  position: sticky;
+  left: 0;
+  border-left: 3px solid #0066cc;
+}
+
+.heatmap-cell {
+  padding: 1rem;
+  text-align: center;
+  cursor: pointer;
+  transition: transform 0.2s, box-shadow 0.2s;
+  border: 1px solid #ddd;
+}
+
+.heatmap-cell:hover {
+  transform: scale(1.05);
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+  z-index: 5;
+}
+
+.cell-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.score {
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.coverage-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  opacity: 0.8;
+}
+
+/* Coverage color scheme */
+.coverage-full {
+  background: linear-gradient(135deg, #d4edda 0%, #c3e6cb 100%);
+  color: #155724;
+}
+
+.coverage-partial {
+  background: linear-gradient(135deg, #fff3cd 0%, #ffeaa7 100%);
+  color: #856404;
+}
+
+.coverage-none {
+  background: linear-gradient(135deg, #f8d7da 0%, #f5c6cb 100%);
+  color: #721c24;
+}
+
+.coverage-impacted {
+  background: linear-gradient(135deg, #d1ecf1 0%, #bee5eb 100%);
+  color: #0c5460;
+}
+
+.coverage-empty {
+  background: #f8f9fa;
+  color: #999;
+}
+
+.heatmap-insights {
+  background: #f8f9fa;
+  padding: 1.5rem;
+  border-radius: 8px;
+  border-left: 4px solid #0066cc;
+}
+
+.heatmap-insights h4 {
+  margin-bottom: 1rem;
+  color: #333;
+}
+
+.heatmap-insights ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.heatmap-insights li {
+  padding: 0.5rem 0;
+  color: #555;
+}
+
+.heatmap-insights strong {
+  color: #333;
+  margin-right: 0.5rem;
+}
+
+.heatmap-empty {
+  text-align: center;
+  padding: 3rem;
+  color: #999;
+  font-style: italic;
+}
