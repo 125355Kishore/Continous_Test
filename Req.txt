@@ -1,0 +1,40 @@
+Requirement: Settlement Payment Processing
+Description:
+The system shall allow claims adjusters to process and issue settlement payments for approved insurance claims, with automatic deductible calculation and comprehensive financial tracking.
+Functional Requirements:
+Payment Creation
+System must allow creation of payments only for claims with "Approved" status
+User must be able to specify payee name
+User must select payment method (Check, Direct Deposit, Wire Transfer)
+System must support multiple line items in a single payment
+Payment Calculation
+System must automatically calculate net payment amount
+System must deduct policy deductible from total when applicable
+System must display itemized breakdown of payment components
+System must validate that payment amount does not exceed approved claim amount
+Documentation
+User must be able to attach supporting documents (invoices, receipts, estimates)
+System must require at least one supporting document before payment issuance
+All attachments must be stored in the claim file
+Payment Processing
+System must generate payment upon confirmation
+Check payments must include claim number and payee details
+System must record payment date and time
+System must assign unique payment transaction ID
+Financial Integration
+System must update claim reserves to reflect payment
+System must create ledger entry with all transaction details
+System must maintain audit trail of all payment activities
+System must reconcile payment against claim reserves
+Notifications
+System must send payment confirmation to policyholder
+Confirmation must include payment amount, method, and expected delivery timeframe
+System must notify assigned adjuster of successful payment
+
+
+C:\Users\Administrator\Downloads\coverage-analyser\examples\features
+
+npm run dev
+
+
+OPENAI_API_KEY=your-api-key
