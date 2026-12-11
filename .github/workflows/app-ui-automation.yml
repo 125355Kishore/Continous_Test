@@ -1,0 +1,118 @@
+name: Application UI automation
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selenium-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out application
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out automation tests
+        uses: actions/checkout@v4
+        with:
+          repository: 125355Kishore/CoverageTesting
+          ref: main
+          path: CoverageTesting
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+          cache-dependency-path: CoverageTesting/PIMS/pom.xml
+
+      - name: Set up Chrome
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Install application dependencies
+        run: npm ci
+
+      - name: Build application
+        run: npm run build
+
+      - name: Verify Azure OpenAI secrets
+        shell: bash
+        env:
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          AZURE_OPENAI_API_URL: ${{ secrets.AZURE_OPENAI_API_URL }}
+          AZURE_OPENAI_API_VERSION: ${{ secrets.AZURE_OPENAI_API_VERSION }}
+          AZURE_OPENAI_MODEL: ${{ secrets.AZURE_OPENAI_MODEL }}
+        run: |
+          missing=()
+          for name in AZURE_OPENAI_API_KEY AZURE_OPENAI_API_URL AZURE_OPENAI_API_VERSION AZURE_OPENAI_MODEL; do
+            if [ -z "${!name}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf '::error::Configure these repository secrets before running UI automation: %s\n' "${missing[*]}"
+            exit 1
+          fi
+
+      - name: Start application
+        shell: bash
+        env:
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          AZURE_OPENAI_API_URL: ${{ secrets.AZURE_OPENAI_API_URL }}
+          AZURE_OPENAI_API_VERSION: ${{ secrets.AZURE_OPENAI_API_VERSION }}
+          AZURE_OPENAI_MODEL: ${{ secrets.AZURE_OPENAI_MODEL }}
+        run: |
+          nohup npm run dev > "$RUNNER_TEMP/application.log" 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/application.pid"
+
+          for attempt in {1..60}; do
+            if curl --fail --silent http://127.0.0.1:3000/ >/dev/null \
+              && curl --fail --silent http://127.0.0.1:5000/api/health >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+
+          cat "$RUNNER_TEMP/application.log"
+          echo "::error::The application did not become ready in time."
+          exit 1
+
+      - name: Run Selenium and Cucumber tests
+        working-directory: CoverageTesting/PIMS
+        env:
+          COVERAGE_APP_URL: http://127.0.0.1:3000/
+        run: xvfb-run --auto-servernum mvn --batch-mode -Dtest=TestRunner test
+
+      - name: Upload automation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-cucumber-reports
+          path: |
+            CoverageTesting/PIMS/target/cucumber-reports/
+            CoverageTesting/PIMS/test-output/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload application log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: application-log
+          path: ${{ runner.temp }}/application.log
+          if-no-files-found: ignore
+          retention-days: 7
