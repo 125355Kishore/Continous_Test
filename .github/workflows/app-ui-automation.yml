@@ -80,21 +80,29 @@ jobs:
           echo "$!" > "$RUNNER_TEMP/application.pid"
 
           for attempt in {1..60}; do
-            if curl --fail --silent http://127.0.0.1:3000/ >/dev/null \
-              && curl --fail --silent http://127.0.0.1:5000/api/health >/dev/null; then
-              exit 0
+            if curl --fail --silent --max-time 2 http://localhost:3000/ >/dev/null; then
+              if curl --fail --silent --max-time 2 http://localhost:5000/api/health >/dev/null; then
+                echo "Frontend and backend are ready."
+                exit 0
+              fi
             fi
             sleep 2
           done
 
+          echo "::error::Application readiness timed out after 120 seconds."
+          if ! curl --fail --silent --show-error --max-time 5 http://localhost:3000/ >/dev/null; then
+            echo "::error::Frontend did not respond at http://localhost:3000/."
+          fi
+          if ! curl --fail --silent --show-error --max-time 5 http://localhost:5000/api/health >/dev/null; then
+            echo "::error::Backend health check failed at http://localhost:5000/api/health."
+          fi
           cat "$RUNNER_TEMP/application.log"
-          echo "::error::The application did not become ready in time."
           exit 1
 
       - name: Run Selenium and Cucumber tests
         working-directory: CoverageTesting/PIMS
         env:
-          COVERAGE_APP_URL: http://127.0.0.1:3000/
+          COVERAGE_APP_URL: http://localhost:3000/
         run: xvfb-run --auto-servernum mvn --batch-mode -Dtest=TestRunner test
 
       - name: Upload automation reports
