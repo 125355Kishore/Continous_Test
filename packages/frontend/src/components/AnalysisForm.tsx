@@ -28,7 +28,7 @@ export function AnalysisForm({ onAnalyse, loading }: AnalysisFormProps) {
             type="text"
             value={path}
             onChange={(e) => setPath(e.target.value)}
-            placeholder="e.g., C:\projects\my-tests\features"
+            placeholder="e.g., C:\projects\demo-tests\features"
             required
             disabled={loading}
           />
