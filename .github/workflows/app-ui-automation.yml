@@ -4,7 +4,15 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Baseline commit or branch for changed-file detection"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -16,6 +24,7 @@ jobs:
       - name: Check out application
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check out automation tests
@@ -42,6 +51,50 @@ jobs:
 
       - name: Set up Chrome
         uses: browser-actions/setup-chrome@v1
+
+      - name: Identify changed application files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base_sha="${{ github.event.pull_request.base.sha }}"
+            head_sha="${{ github.sha }}"
+          elif [[ "${{ github.event_name }}" == "push" ]]; then
+            base_sha="${{ github.event.before }}"
+            head_sha="${{ github.sha }}"
+          else
+            base_ref="${{ inputs.base_ref }}"
+            if [[ -n "$base_ref" ]]; then
+              base_sha="$(git rev-parse "$base_ref^{commit}")"
+            else
+              base_sha="$(git rev-parse 'HEAD^1^{commit}' 2>/dev/null || git rev-parse 'HEAD^{commit}')"
+            fi
+            head_sha="${{ github.sha }}"
+          fi
+
+          if [[ -z "$base_sha" || "$base_sha" =~ ^0+$ ]]; then
+            base_sha="$(git rev-parse 'HEAD^1^{commit}' 2>/dev/null || git rev-parse 'HEAD^{commit}')"
+          fi
+
+          if ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+            base_sha="$(git rev-parse 'HEAD^1^{commit}' 2>/dev/null || git rev-parse 'HEAD^{commit}')"
+          fi
+
+          git diff --name-only "$base_sha" "$head_sha" -- \
+            packages \
+            | grep -Ev '(^|/)(node_modules|dist|build|coverage|test-output|uploads)(/|$)' \
+            | grep -Ev '(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$' \
+            > "$RUNNER_TEMP/changed-files.txt" || true
+
+          echo "baseline=$base_sha" >> "$GITHUB_OUTPUT"
+
+          echo "Changed application files:"
+          if [[ -s "$RUNNER_TEMP/changed-files.txt" ]]; then
+            cat "$RUNNER_TEMP/changed-files.txt"
+          else
+            echo "(none)"
+          fi
 
       - name: Install application dependencies
         run: npm ci
@@ -80,11 +133,10 @@ jobs:
           echo "$!" > "$RUNNER_TEMP/application.pid"
 
           for attempt in {1..60}; do
-            if curl --fail --silent --max-time 2 http://localhost:3000/ >/dev/null; then
-              if curl --fail --silent --max-time 2 http://localhost:5000/api/health >/dev/null; then
-                echo "Frontend and backend are ready."
-                exit 0
-              fi
+            if curl --fail --silent --max-time 2 http://localhost:3000/ >/dev/null \
+              && curl --fail --silent --max-time 2 http://localhost:5000/api/health >/dev/null; then
+              echo "Frontend and backend are ready."
+              exit 0
             fi
             sleep 2
           done
@@ -99,11 +151,78 @@ jobs:
           cat "$RUNNER_TEMP/application.log"
           exit 1
 
-      - name: Run Selenium and Cucumber tests
+      - name: Build application-to-test map
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          node -e '
+            const fs = require("fs");
+            const path = process.env.RUNNER_TEMP + "/changed-files.txt";
+            const changedFiles = fs.existsSync(path)
+              ? fs.readFileSync(path, "utf8").split(/\r?\n/).filter(Boolean)
+              : [];
+            const payload = {
+              featurePath: process.env.GITHUB_WORKSPACE + "/CoverageTesting/PIMS/src/test/resources/features",
+              appPath: process.env.GITHUB_WORKSPACE + "/packages",
+              testPath: process.env.GITHUB_WORKSPACE + "/CoverageTesting/PIMS/src/test",
+              changedFiles
+            };
+            process.stdout.write(JSON.stringify(payload));
+          ' > "$RUNNER_TEMP/map-request.json"
+
+          curl --fail --show-error --silent \
+            -H "Content-Type: application/json" \
+            --data-binary @"$RUNNER_TEMP/map-request.json" \
+            http://localhost:5000/api/map/build \
+            > "$RUNNER_TEMP/test-map.json"
+
+          node scripts/build-test-selection.js \
+            "$RUNNER_TEMP/test-map.json" \
+            "$RUNNER_TEMP/test-selection.json"
+
+      - name: Upload test map and selection
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-impact-map
+          path: |
+            ${{ runner.temp }}/test-map.json
+            ${{ runner.temp }}/test-selection.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Run selected or fallback Selenium and Cucumber tests
         working-directory: CoverageTesting/PIMS
         env:
           COVERAGE_APP_URL: http://localhost:3000/
-        run: xvfb-run --auto-servernum mvn --batch-mode -Dtest=TestRunner test
+        run: |
+          selection_file="${RUNNER_TEMP}/test-selection.json"
+          mode="$(node -e 'const s=require(process.argv[1]); process.stdout.write(s.mode)' "$selection_file")"
+
+          if [[ "$mode" == "selected" ]]; then
+            cucumber_filter="$(node -e 'const s=require(process.argv[1]); process.stdout.write(s.cucumberFilter)' "$selection_file")"
+            echo "Running high-confidence impacted scenarios:"
+            node -e 'const s=require(process.argv[1]); console.log(s.selectedScenarios.map(x => "- " + x).join("\n"))' "$selection_file"
+            xvfb-run --auto-servernum mvn --batch-mode \
+              -Dtest=TestRunner \
+              "-Dcucumber.filter.name=$cucumber_filter" \
+              test
+          elif [[ "$mode" == "full" ]]; then
+            echo "Running fallback full Selenium/Cucumber suite."
+            node -e 'const s=require(process.argv[1]); console.log(s.fallbackReason || "Fallback mode")' "$selection_file"
+            xvfb-run --auto-servernum mvn --batch-mode -Dtest=TestRunner test
+          else
+            echo "No application source files changed. Selenium/Cucumber execution skipped."
+          fi
+
+      - name: Stop application
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/application.pid" ]]; then
+            kill "$(cat "$RUNNER_TEMP/application.pid")" 2>/dev/null || true
+          fi
 
       - name: Upload automation reports
         if: always()
