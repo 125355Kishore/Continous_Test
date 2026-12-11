@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import multer from 'multer';
 import { analyseRoutes } from './routes/analyse';
+import { mapRoutes } from './routes/map';
 
 dotenv.config();
 
@@ -18,6 +19,7 @@ const upload = multer({ dest: 'uploads/' });
 
 // Routes
 app.use('/api/analyse', analyseRoutes);
+app.use('/api/map', mapRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {
