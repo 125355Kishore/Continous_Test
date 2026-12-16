@@ -119,18 +119,21 @@ export function ResultsDisplay({ result }: ResultsDisplayProps) {
       <div className="tabs">
         <button
           className={`tab ${activeTab === 'heatmap' ? 'active' : ''}`}
+          aria-pressed={activeTab === 'heatmap'}
           onClick={() => setActiveTab('heatmap')}
         >
           Coverage Heatmap
         </button>
         <button
           className={`tab ${activeTab === 'impacted' ? 'active' : ''}`}
+          aria-pressed={activeTab === 'impacted'}
           onClick={() => setActiveTab('impacted')}
         >
           Impacted Tests ({result.impactedTests.length})
         </button>
         <button
           className={`tab ${activeTab === 'suggested' ? 'active' : ''}`}
+          aria-pressed={activeTab === 'suggested'}
           onClick={() => setActiveTab('suggested')}
         >
           Suggested Scenarios ({result.suggestedScenarios.length})
