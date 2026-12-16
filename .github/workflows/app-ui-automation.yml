@@ -13,17 +13,44 @@ on:
         description: "Baseline commit or branch for changed-file detection"
         required: false
         default: ""
+      dry_run:
+        description: "Analyze and report without executing Maven tests"
+        required: true
+        type: boolean
+        default: true
+      authorize_execution:
+        description: "Authorize non-production Maven/Cucumber execution"
+        required: true
+        type: boolean
+        default: false
+      requested_mode:
+        description: "OTE selection policy"
+        required: true
+        type: choice
+        options:
+          - OPTIMAL
+          - EXTENDED
+          - FULL
+          - SHADOW
+        default: OPTIMAL
 
 permissions:
   contents: read
 
+concurrency:
+  group: application-ote-development
+  cancel-in-progress: false
+
 jobs:
   selenium-ui:
     runs-on: ubuntu-latest
+    environment: development
     steps:
       - name: Check out application
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
+          path: application
           fetch-depth: 0
           persist-credentials: false
 
@@ -31,8 +58,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: 125355Kishore/CoverageTesting
-          ref: main
+          ref: b762e9e3278758c7eadc3c2ed7c58d3578c3a08b
           path: CoverageTesting
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node.js
@@ -40,6 +68,7 @@ jobs:
         with:
           node-version: 20
           cache: npm
+          cache-dependency-path: application/package-lock.json
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -54,6 +83,7 @@ jobs:
 
       - name: Identify changed application files
         shell: bash
+        working-directory: application
         run: |
           set -euo pipefail
 
@@ -97,9 +127,11 @@ jobs:
           fi
 
       - name: Install application dependencies
+        working-directory: application
         run: npm ci
 
       - name: Build application
+        working-directory: application
         run: npm run build
 
       - name: Verify Azure OpenAI secrets
@@ -123,6 +155,7 @@ jobs:
 
       - name: Start application
         shell: bash
+        working-directory: application
         env:
           AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
           AZURE_OPENAI_API_URL: ${{ secrets.AZURE_OPENAI_API_URL }}
@@ -153,6 +186,7 @@ jobs:
 
       - name: Build application-to-test map
         shell: bash
+        working-directory: application
         run: |
           set -euo pipefail
 
@@ -164,7 +198,7 @@ jobs:
               : [];
             const payload = {
               featurePath: process.env.GITHUB_WORKSPACE + "/CoverageTesting/PIMS/src/test/resources/features",
-              appPath: process.env.GITHUB_WORKSPACE + "/packages",
+              appPath: process.env.GITHUB_WORKSPACE + "/application/packages",
               testPath: process.env.GITHUB_WORKSPACE + "/CoverageTesting/PIMS/src/test",
               changedFiles
             };
@@ -192,29 +226,229 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Run selected or fallback Selenium and Cucumber tests
-        working-directory: CoverageTesting/PIMS
+      - name: Check out pinned OTE engine
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: 125355Kishore/optimal-test-execution
+          ref: 08cbd9eb8b31bcb662268da1bf176469e63e05b7
+          path: ote
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python for OTE
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned OTE engine
+        working-directory: ote
+        run: python -m pip install --disable-pip-version-check -e .
+
+      - name: Resolve OTE baseline and execution policy
+        id: ote_policy
+        shell: bash
+        working-directory: application
+        env:
+          LAST_SUCCESSFUL_SHA: ${{ vars.OTE_LAST_SUCCESSFUL_APPLICATION_SHA }}
+          CONFIGURED_MODE: ${{ vars.OTE_REQUESTED_MODE || 'OPTIMAL' }}
+          BASELINE_UPDATE_ENABLED: ${{ vars.OTE_ENABLE_BASELINE_UPDATE || 'false' }}
+          MANUAL_BASE_REF: ${{ inputs.base_ref || '' }}
+          MANUAL_DRY_RUN: ${{ inputs.dry_run }}
+          MANUAL_AUTHORIZE_EXECUTION: ${{ inputs.authorize_execution }}
+          MANUAL_REQUESTED_MODE: ${{ inputs.requested_mode }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+
+          baseline="$LAST_SUCCESSFUL_SHA"
+          first_validation=false
+          if [[ -z "$baseline" ]]; then
+            first_validation=true
+            case "$GITHUB_EVENT_NAME" in
+              push)
+                [[ "$PUSH_BEFORE_SHA" =~ ^0+$ ]] || baseline="$PUSH_BEFORE_SHA"
+                ;;
+              pull_request)
+                baseline="$PULL_REQUEST_BASE_SHA"
+                ;;
+              workflow_dispatch)
+                baseline="$MANUAL_BASE_REF"
+                if [[ -n "$baseline" && ! "$baseline" =~ ^[0-9a-fA-F]{40,64}$ ]]; then
+                  git check-ref-format --branch "$baseline" >/dev/null || {
+                    echo "::error::Manual baseline must be a full commit SHA or valid branch name."
+                    exit 1
+                  }
+                  baseline="$(git rev-parse --verify "${baseline}^{commit}")"
+                fi
+                ;;
+            esac
+          fi
+
+          if [[ -n "$baseline" ]]; then
+            [[ "$baseline" =~ ^[0-9a-fA-F]{40,64}$ ]] || {
+              echo "::error::OTE baseline must be a full Git commit SHA."
+              exit 1
+            }
+            git cat-file -e "${baseline}^{commit}" || {
+              echo "::error::OTE baseline commit is unavailable in fetched application history."
+              exit 1
+            }
+            baseline="${baseline,,}"
+          fi
+
+          mode="$CONFIGURED_MODE"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && -n "$MANUAL_REQUESTED_MODE" ]]; then
+            mode="$MANUAL_REQUESTED_MODE"
+          fi
+          mode="${mode^^}"
+          case "$mode" in
+            OPTIMAL|EXTENDED|FULL|SHADOW) ;;
+            *)
+              echo "::error::Unsupported OTE execution policy."
+              exit 1
+              ;;
+          esac
+          if [[ "$first_validation" == "true" ]]; then
+            mode="FULL"
+            echo "No successful baseline is configured; forcing FULL validation."
+          fi
+
+          dry_run=false
+          authorized=true
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            dry_run="$MANUAL_DRY_RUN"
+            authorized="$MANUAL_AUTHORIZE_EXECUTION"
+            if [[ "$dry_run" != "true" && "$authorized" != "true" ]]; then
+              echo "::error::Manual execution requires explicit authorization."
+              exit 1
+            fi
+          fi
+
+          update_baseline=false
+          if [[ "$GITHUB_EVENT_NAME" == "push" \
+              && "$dry_run" == "false" \
+              && "${BASELINE_UPDATE_ENABLED,,}" == "true" ]]; then
+            update_baseline=true
+          fi
+
+          echo "baseline=$baseline" >> "$GITHUB_OUTPUT"
+          echo "first_validation=$first_validation" >> "$GITHUB_OUTPUT"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
+          echo "authorized=$authorized" >> "$GITHUB_OUTPUT"
+          echo "update_baseline=$update_baseline" >> "$GITHUB_OUTPUT"
+          echo "Application revision: $GITHUB_SHA"
+          echo "Automation revision: b762e9e3278758c7eadc3c2ed7c58d3578c3a08b"
+          echo "OTE revision: 08cbd9eb8b31bcb662268da1bf176469e63e05b7"
+          echo "Requested OTE mode: $mode"
+
+      - name: Validate baseline write configuration
+        if: steps.ote_policy.outputs.update_baseline == 'true'
+        env:
+          OTE_BASELINE_WRITE_TOKEN: ${{ secrets.OTE_BASELINE_WRITE_TOKEN }}
+        run: |
+          command -v gh >/dev/null || {
+            echo "::error::GitHub CLI is unavailable for the configured baseline update."
+            exit 1
+          }
+          if [[ -z "$OTE_BASELINE_WRITE_TOKEN" ]]; then
+            echo "::error::Baseline updates are enabled but OTE_BASELINE_WRITE_TOKEN is not configured."
+            exit 1
+          fi
+
+      - name: Run OTE-selected or fallback Selenium and Cucumber tests
+        id: ote_pipeline
+        working-directory: ote
         env:
           COVERAGE_APP_URL: http://localhost:3000/
+          OTE_APPLICATION_COMMIT: ${{ github.sha }}
+          OTE_BASELINE_COMMIT: ${{ steps.ote_policy.outputs.baseline }}
+          OTE_AUTOMATION_COMMIT: b762e9e3278758c7eadc3c2ed7c58d3578c3a08b
+          OTE_MODE: ${{ steps.ote_policy.outputs.mode }}
+          OTE_DRY_RUN: ${{ steps.ote_policy.outputs.dry_run }}
+          OTE_AUTHORIZE_EXECUTION: ${{ steps.ote_policy.outputs.authorized }}
+          OTE_UPDATE_BASELINE: ${{ steps.ote_policy.outputs.update_baseline }}
+          OTE_REPORT_DIR: ${{ runner.temp }}/ote-reports
+          OTE_DATABASE: ${{ runner.temp }}/ote-state.sqlite3
+          OTE_DEPLOYMENT_ENVIRONMENT: development
+          OTE_DEPLOYMENT_ID: ${{ github.run_id }}:${{ github.run_attempt }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          selection_file="${RUNNER_TEMP}/test-selection.json"
-          mode="$(node -e 'const s=require(process.argv[1]); process.stdout.write(s.mode)' "$selection_file")"
-
-          if [[ "$mode" == "selected" ]]; then
-            cucumber_filter="$(node -e 'const s=require(process.argv[1]); process.stdout.write(s.cucumberFilter)' "$selection_file")"
-            echo "Running high-confidence impacted scenarios:"
-            node -e 'const s=require(process.argv[1]); console.log(s.selectedScenarios.map(x => "- " + x).join("\n"))' "$selection_file"
-            xvfb-run --auto-servernum mvn --batch-mode \
-              -Dtest=TestRunner \
-              "-Dcucumber.filter.name=$cucumber_filter" \
-              test
-          elif [[ "$mode" == "full" ]]; then
-            echo "Running fallback full Selenium/Cucumber suite."
-            node -e 'const s=require(process.argv[1]); console.log(s.fallbackReason || "Fallback mode")' "$selection_file"
-            xvfb-run --auto-servernum mvn --batch-mode -Dtest=TestRunner test
-          else
-            echo "No application source files changed. Selenium/Cucumber execution skipped."
+          set -euo pipefail
+          args=(
+            run-pipeline
+            --app-repo "$GITHUB_WORKSPACE/application"
+            --app-url https://github.com/125355Kishore/Continous_Test
+            --app-commit "$OTE_APPLICATION_COMMIT"
+            --automation-repo "$GITHUB_WORKSPACE/CoverageTesting"
+            --automation-url https://github.com/125355Kishore/CoverageTesting
+            --automation-commit "$OTE_AUTOMATION_COMMIT"
+            --environment "$OTE_DEPLOYMENT_ENVIRONMENT"
+            --mode "$OTE_MODE"
+            --deployment-id "$OTE_DEPLOYMENT_ID"
+            --execution-id "$GITHUB_RUN_ID"
+            --report-dir "$OTE_REPORT_DIR"
+            --database "$OTE_DATABASE"
+            --timeout 1800
+          )
+          if [[ -n "$OTE_BASELINE_COMMIT" ]]; then
+            args+=(--baseline-commit "$OTE_BASELINE_COMMIT")
           fi
+          if [[ "$OTE_UPDATE_BASELINE" == "true" ]]; then
+            args+=(--update-baseline)
+          fi
+          if [[ "$OTE_DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          else
+            [[ "$OTE_AUTHORIZE_EXECUTION" == "true" ]] || {
+              echo "::error::OTE execution lacks explicit authorization."
+              exit 1
+            }
+            args+=(--execute --authorize-execution)
+          fi
+          xvfb-run --auto-servernum python -m ote "${args[@]}"
+
+      - name: Create OTE report bundle
+        if: always() && steps.ote_pipeline.outcome != 'skipped'
+        working-directory: ote
+        env:
+          OTE_PIPELINE_OUTCOME: ${{ steps.ote_pipeline.outcome }}
+          OTE_REPORT_DIR: ${{ runner.temp }}/ote-reports
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python -m ote.integration.github_reports \
+            --report-dir "$OTE_REPORT_DIR" \
+            --github-run-url "$GITHUB_RUN_URL" \
+            --pipeline-status "$OTE_PIPELINE_OUTCOME"
+
+      - name: Advance validated development baseline
+        if: success() && steps.ote_policy.outputs.update_baseline == 'true'
+        env:
+          OTE_APPLICATION_COMMIT: ${{ github.sha }}
+          OTE_REPORT_DIR: ${{ runner.temp }}/ote-reports
+          GH_TOKEN: ${{ secrets.OTE_BASELINE_WRITE_TOKEN }}
+        run: |
+          set -euo pipefail
+          summary="$OTE_REPORT_DIR/test_results_summary.json"
+          test -f "$summary"
+          python - "$summary" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as source:
+              report = json.load(source)
+          assert report.get("report_status") == "COMPLETE"
+          assert report.get("execution_status") == "COMPLETED"
+          assert report.get("pipeline_status") == "success"
+          assert report.get("executed_scenarios", 0) > 0
+          assert report.get("not_executed") == 0
+          assert report.get("failed") == 0
+          assert report.get("errors") == 0
+          assert report.get("skipped") == 0
+          PY
+          gh variable set OTE_LAST_SUCCESSFUL_APPLICATION_SHA \
+            --env development \
+            --repo "$GITHUB_REPOSITORY" \
+            --body "$OTE_APPLICATION_COMMIT"
 
       - name: Stop application
         if: always()
@@ -232,6 +466,7 @@ jobs:
           path: |
             CoverageTesting/PIMS/target/cucumber-reports/
             CoverageTesting/PIMS/test-output/
+            ${{ runner.temp }}/ote-reports/
           if-no-files-found: warn
           retention-days: 7
 
