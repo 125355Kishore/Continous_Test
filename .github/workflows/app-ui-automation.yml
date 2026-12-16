@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: 125355Kishore/CoverageTesting
-          ref: b762e9e3278758c7eadc3c2ed7c58d3578c3a08b
+          ref: b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187
           path: CoverageTesting
           fetch-depth: 0
           persist-credentials: false
@@ -230,7 +230,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: 125355Kishore/optimal-test-execution
-          ref: 08cbd9eb8b31bcb662268da1bf176469e63e05b7
+          ref: c8b58ee90aa61d64a7e5d3fcbed142dd2a0c92fa
           path: ote
           fetch-depth: 0
           persist-credentials: false
@@ -339,8 +339,8 @@ jobs:
           echo "authorized=$authorized" >> "$GITHUB_OUTPUT"
           echo "update_baseline=$update_baseline" >> "$GITHUB_OUTPUT"
           echo "Application revision: $GITHUB_SHA"
-          echo "Automation revision: b762e9e3278758c7eadc3c2ed7c58d3578c3a08b"
-          echo "OTE revision: 08cbd9eb8b31bcb662268da1bf176469e63e05b7"
+          echo "Automation revision: b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187"
+          echo "OTE revision: c8b58ee90aa61d64a7e5d3fcbed142dd2a0c92fa"
           echo "Requested OTE mode: $mode"
 
       - name: Validate baseline write configuration
@@ -364,7 +364,7 @@ jobs:
           COVERAGE_APP_URL: http://localhost:3000/
           OTE_APPLICATION_COMMIT: ${{ github.sha }}
           OTE_BASELINE_COMMIT: ${{ steps.ote_policy.outputs.baseline }}
-          OTE_AUTOMATION_COMMIT: b762e9e3278758c7eadc3c2ed7c58d3578c3a08b
+          OTE_AUTOMATION_COMMIT: b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187
           OTE_MODE: ${{ steps.ote_policy.outputs.mode }}
           OTE_DRY_RUN: ${{ steps.ote_policy.outputs.dry_run }}
           OTE_AUTHORIZE_EXECUTION: ${{ steps.ote_policy.outputs.authorized }}
