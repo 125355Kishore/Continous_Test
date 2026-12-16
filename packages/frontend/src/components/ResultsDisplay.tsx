@@ -16,14 +16,20 @@ export function ResultsDisplay({ result }: ResultsDisplayProps) {
     : 0;
 
   const exportResults = () => {
-    const dataStr = JSON.stringify(result, null, 2);
-    const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(dataStr);
-    const exportFileDefaultName = `coverage-analysis-${new Date().toISOString()}.json`;
+    const report = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' });
+    const downloadUrl = URL.createObjectURL(report);
+    const exportFileDefaultName = `coverage-analysis-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
 
     const linkElement = document.createElement('a');
-    linkElement.setAttribute('href', dataUri);
-    linkElement.setAttribute('download', exportFileDefaultName);
-    linkElement.click();
+    linkElement.href = downloadUrl;
+    linkElement.download = exportFileDefaultName;
+    document.body.appendChild(linkElement);
+    try {
+      linkElement.click();
+    } finally {
+      linkElement.remove();
+      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+    }
   };
 
   const getConfidenceBadgeClass = (confidence: string) => {
