@@ -230,7 +230,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: 125355Kishore/optimal-test-execution
-          ref: c8b58ee90aa61d64a7e5d3fcbed142dd2a0c92fa
+          ref: d271f7b6b38795ea34f76bea2731d2580b510c2e
           path: ote
           fetch-depth: 0
           persist-credentials: false
@@ -340,7 +340,7 @@ jobs:
           echo "update_baseline=$update_baseline" >> "$GITHUB_OUTPUT"
           echo "Application revision: $GITHUB_SHA"
           echo "Automation revision: b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187"
-          echo "OTE revision: c8b58ee90aa61d64a7e5d3fcbed142dd2a0c92fa"
+          echo "OTE revision: d271f7b6b38795ea34f76bea2731d2580b510c2e"
           echo "Requested OTE mode: $mode"
 
       - name: Validate baseline write configuration
