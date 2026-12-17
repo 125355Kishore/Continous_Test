@@ -230,7 +230,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: 125355Kishore/optimal-test-execution
-          ref: d271f7b6b38795ea34f76bea2731d2580b510c2e
+          ref: 16d4f7e25729d1fe7f0dd3f71280b94ee2d99d95
           path: ote
           fetch-depth: 0
           persist-credentials: false
@@ -340,7 +340,7 @@ jobs:
           echo "update_baseline=$update_baseline" >> "$GITHUB_OUTPUT"
           echo "Application revision: $GITHUB_SHA"
           echo "Automation revision: b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187"
-          echo "OTE revision: d271f7b6b38795ea34f76bea2731d2580b510c2e"
+          echo "OTE revision: 16d4f7e25729d1fe7f0dd3f71280b94ee2d99d95"
           echo "Requested OTE mode: $mode"
 
       - name: Validate baseline write configuration
@@ -424,8 +424,10 @@ jobs:
 
       - name: Advance validated development baseline
         if: success() && steps.ote_policy.outputs.update_baseline == 'true'
+        working-directory: application
         env:
           OTE_APPLICATION_COMMIT: ${{ github.sha }}
+          OTE_EXPECTED_BASELINE: ${{ steps.ote_policy.outputs.baseline }}
           OTE_REPORT_DIR: ${{ runner.temp }}/ote-reports
           GH_TOKEN: ${{ secrets.OTE_BASELINE_WRITE_TOKEN }}
         run: |
@@ -445,6 +447,19 @@ jobs:
           assert report.get("errors") == 0
           assert report.get("skipped") == 0
           PY
+          current_baseline="$(gh variable get OTE_LAST_SUCCESSFUL_APPLICATION_SHA \
+            --env development \
+            --repo "$GITHUB_REPOSITORY" 2>/dev/null || true)"
+          if [[ -n "$current_baseline" && "$current_baseline" != "$OTE_EXPECTED_BASELINE" ]]; then
+            echo "::error::Baseline changed after analysis; refusing stale baseline update."
+            exit 1
+          fi
+          if [[ -z "$OTE_EXPECTED_BASELINE" ]]; then
+            echo "::error::Historical baseline evidence is missing; refusing baseline initialization."
+            exit 1
+          fi
+          git cat-file -e "${OTE_APPLICATION_COMMIT}^{commit}"
+          git merge-base --is-ancestor "$OTE_EXPECTED_BASELINE" "$OTE_APPLICATION_COMMIT"
           gh variable set OTE_LAST_SUCCESSFUL_APPLICATION_SHA \
             --env development \
             --repo "$GITHUB_REPOSITORY" \
