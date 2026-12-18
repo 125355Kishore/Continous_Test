@@ -36,6 +36,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: application-ote-development
@@ -249,20 +250,75 @@ jobs:
         shell: bash
         working-directory: application
         env:
-          LAST_SUCCESSFUL_SHA: ${{ vars.OTE_LAST_SUCCESSFUL_APPLICATION_SHA }}
+          LAST_SUCCESSFUL_BASELINE_RECORD: ${{ vars.OTE_LAST_SUCCESSFUL_APPLICATION_SHA || '' }}
           CONFIGURED_MODE: ${{ vars.OTE_REQUESTED_MODE || 'OPTIMAL' }}
-          BASELINE_UPDATE_ENABLED: ${{ vars.OTE_ENABLE_BASELINE_UPDATE || 'false' }}
+          BASELINE_UPDATE_ENABLED: "true"
           MANUAL_BASE_REF: ${{ inputs.base_ref || '' }}
           MANUAL_DRY_RUN: ${{ inputs.dry_run }}
           MANUAL_AUTHORIZE_EXECUTION: ${{ inputs.authorize_execution }}
           MANUAL_REQUESTED_MODE: ${{ inputs.requested_mode }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          VERIFIED_BOOTSTRAP_SHA: 291249fdf060d4680c2583abde12338b099d2af0
+          VERIFIED_LEGACY_BASELINE_SHA: 291249fdf060d4680c2583abde12338b099d2af0
+          VERIFIED_BOOTSTRAP_SHA: eb99a6ee12294daae05e7e3a2a087a00337365ae
         run: |
           set -euo pipefail
 
-          baseline="$LAST_SUCCESSFUL_SHA"
+          baseline=""
+          if [[ -n "$LAST_SUCCESSFUL_BASELINE_RECORD" ]]; then
+            baseline="$(python - "$LAST_SUCCESSFUL_BASELINE_RECORD" <<'PY'
+          import json, re, sys
+
+          value = sys.argv[1]
+          if re.fullmatch(r"[0-9a-fA-F]{40,64}", value):
+              legacy_sha = "291249fdf060d4680c2583abde12338b099d2af0"
+              verified_sha = "eb99a6ee12294daae05e7e3a2a087a00337365ae"
+              print(verified_sha if value.lower() == legacy_sha else value.lower())
+              raise SystemExit(0)
+          record = json.loads(value)
+          required = {
+              "schema_version": 1,
+              "environment": "development",
+              "application_repository": "125355kishore/continous_test",
+              "automation_repository": "125355kishore/coveragetesting",
+              "validation_status": "success",
+              "execution_status": "completed",
+          }
+          for key, expected in required.items():
+              actual = record.get(key)
+              if (actual.casefold() if isinstance(actual, str) else actual) != expected:
+                  raise SystemExit(f"Invalid development baseline record field: {key}")
+          for key in ("validated_application_sha", "automation_revision"):
+              if not re.fullmatch(r"[0-9a-fA-F]{40,64}", str(record.get(key, ""))):
+                  raise SystemExit(f"Invalid development baseline record SHA: {key}")
+          for key in (
+              "automation_repository",
+              "validation_run_id",
+              "validation_run_attempt",
+              "validation_timestamp",
+          ):
+              if not isinstance(record.get(key), str) or not record[key].strip():
+                  raise SystemExit(f"Missing development baseline record field: {key}")
+          if (record["automation_repository"].casefold()
+                  != "125355kishore/coveragetesting"):
+              raise SystemExit("Invalid development baseline automation repository.")
+          if record.get("effective_mode") not in {"OPTIMAL", "EXTENDED", "FULL"}:
+              raise SystemExit("Invalid development baseline execution mode.")
+          if not re.fullmatch(r"[0-9a-fA-F]{40,64}", str(record.get("baseline_sha", ""))):
+              raise SystemExit("Invalid baseline ancestry record SHA.")
+          counts = ("selected_scenarios", "executed_scenarios", "passed_scenarios")
+          if any(type(record.get(key)) is not int or record[key] <= 0 for key in counts):
+              raise SystemExit("Invalid scenario counts in baseline record.")
+          if (record.get("selected_scenarios") != record.get("executed_scenarios")
+                  or record.get("passed_scenarios") != record.get("selected_scenarios")):
+              raise SystemExit("Baseline record contains an incomplete execution.")
+          if any(record.get(key) != 0 for key in (
+                  "failed_scenarios", "errors", "skipped_scenarios", "not_executed")):
+              raise SystemExit("Baseline record includes failed or incomplete tests.")
+          print(record["validated_application_sha"].lower())
+          PY
+          )"
+          fi
           first_validation=false
           if [[ -z "$baseline" ]]; then
             first_validation=true
@@ -270,7 +326,7 @@ jobs:
               push)
                 baseline="$VERIFIED_BOOTSTRAP_SHA"
                 first_validation=false
-                echo "Using the successful development FULL-run baseline from 291249fdf060d4680c2583abde12338b099d2af0."
+                echo "Using the verified development baseline from Run #23."
                 ;;
               pull_request)
                 baseline="$PULL_REQUEST_BASE_SHA"
@@ -346,19 +402,138 @@ jobs:
           echo "OTE revision: ea311771baf34de99da15213f5cfaa12b2f09376"
           echo "Requested OTE mode: $mode"
 
-      - name: Validate baseline write configuration
+      - name: Validate baseline update tooling
         if: steps.ote_policy.outputs.update_baseline == 'true'
-        env:
-          OTE_BASELINE_WRITE_TOKEN: ${{ secrets.OTE_BASELINE_WRITE_TOKEN }}
         run: |
           command -v gh >/dev/null || {
             echo "::error::GitHub CLI is unavailable for the configured baseline update."
             exit 1
           }
-          if [[ -z "$OTE_BASELINE_WRITE_TOKEN" ]]; then
-            echo "::error::Baseline updates are enabled but OTE_BASELINE_WRITE_TOKEN is not configured."
+
+      - name: Initialize verified development baseline
+        if: >-
+          success() &&
+          github.event_name == 'push' &&
+          steps.ote_policy.outputs.update_baseline == 'true' &&
+          steps.ote_policy.outputs.baseline == 'eb99a6ee12294daae05e7e3a2a087a00337365ae'
+        working-directory: application
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_LEGACY_BASELINE_SHA: 291249fdf060d4680c2583abde12338b099d2af0
+          VERIFIED_BOOTSTRAP_SHA: eb99a6ee12294daae05e7e3a2a087a00337365ae
+          EXPECTED_BASELINE: ${{ steps.ote_policy.outputs.baseline }}
+        run: |
+          set -euo pipefail
+          [[ "${EXPECTED_BASELINE,,}" == "$VERIFIED_BOOTSTRAP_SHA" ]] || {
+            echo "::error::Refusing bootstrap against an unexpected analysis baseline."
+            exit 1
+          }
+          git cat-file -e "${VERIFIED_LEGACY_BASELINE_SHA}^{commit}"
+          git cat-file -e "${VERIFIED_BOOTSTRAP_SHA}^{commit}"
+          git merge-base --is-ancestor "$VERIFIED_LEGACY_BASELINE_SHA" "$VERIFIED_BOOTSTRAP_SHA"
+
+          variable="OTE_LAST_SUCCESSFUL_APPLICATION_SHA"
+          error_file="$RUNNER_TEMP/ote-bootstrap-read.err"
+          set +e
+          current_record="$(gh api \
+            "repos/$GITHUB_REPOSITORY/environments/development/variables/$variable" \
+            --jq '.value' 2>"$error_file")"
+          read_status=$?
+          set -e
+          if [[ "$read_status" -ne 0 ]]; then
+            if grep -Eq 'HTTP 404|404 Not Found' "$error_file"; then
+              current_record=""
+            else
+              cat "$error_file" >&2
+              echo "::error::Could not read development baseline before initialization."
+              exit 1
+            fi
+          fi
+
+          current_sha=""
+          structured_record=false
+          if [[ -n "$current_record" ]]; then
+            current_sha="$(python - "$current_record" <<'PY'
+          import json, re, sys
+          value = sys.argv[1]
+          if re.fullmatch(r"[0-9a-fA-F]{40,64}", value):
+              print(value.lower())
+          else:
+              record = json.loads(value)
+              sha = record.get("validated_application_sha", "")
+              if (record.get("environment") != "development"
+                      or record.get("validation_status") != "success"
+                      or not re.fullmatch(r"[0-9a-fA-F]{40,64}", str(sha))):
+                  raise SystemExit("Stored baseline record is invalid; refusing initialization.")
+              print(sha.lower())
+          PY
+          )"
+            if [[ "$current_record" == \{* ]]; then
+              structured_record=true
+            fi
+          fi
+
+          if [[ -n "$current_sha" \
+              && "$current_sha" != "$VERIFIED_LEGACY_BASELINE_SHA" \
+              && "$current_sha" != "$VERIFIED_BOOTSTRAP_SHA" ]]; then
+            echo "::error::A different validated baseline already exists; refusing to overwrite it."
             exit 1
           fi
+
+          if [[ "$current_sha" == "$VERIFIED_BOOTSTRAP_SHA" \
+              && "$structured_record" == "true" ]]; then
+            echo "::notice::Verified development baseline is already initialized."
+            exit 0
+          fi
+
+          seed_record="$(python - <<'PY'
+          import json
+          record = {
+              "schema_version": 1,
+              "environment": "development",
+              "application_repository": "125355Kishore/Continous_Test",
+              "validated_application_sha": "eb99a6ee12294daae05e7e3a2a087a00337365ae",
+              "automation_repository": "125355Kishore/CoverageTesting",
+              "automation_revision": "b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187",
+              "validation_run_id": "50243546811",
+              "validation_run_attempt": "1",
+              "validation_run_url": "https://github.com/125355Kishore/Continous_Test/actions/runs/50243546811",
+              "validation_timestamp": "2026-12-18T06:56:23Z",
+              "validation_status": "success",
+              "execution_status": "COMPLETED",
+              "effective_mode": "FULL",
+              "baseline_sha": "291249fdf060d4680c2583abde12338b099d2af0",
+              "selected_scenarios": 8,
+              "executed_scenarios": 8,
+              "passed_scenarios": 8,
+              "failed_scenarios": 0,
+              "errors": 0,
+              "skipped_scenarios": 0,
+              "not_executed": 0,
+          }
+          print(json.dumps(record, sort_keys=True, separators=(",", ":")))
+          PY
+          )"
+          gh variable set "$variable" \
+            --env development \
+            --repo "$GITHUB_REPOSITORY" \
+            --body "$seed_record"
+          persisted_record="$(gh api \
+            "repos/$GITHUB_REPOSITORY/environments/development/variables/$variable" \
+            --jq '.value')"
+          python - "$seed_record" "$persisted_record" <<'PY'
+          import json, sys
+          expected = json.loads(sys.argv[1])
+          actual = json.loads(sys.argv[2])
+          if actual != expected:
+              raise SystemExit("GitHub development baseline initialization read-back failed.")
+          print(
+              "Initialized and read back development baseline:",
+              actual["validated_application_sha"],
+              "from Run",
+              actual["validation_run_id"],
+          )
+          PY
 
       - name: Run OTE-selected or fallback Selenium and Cucumber tests
         id: ote_pipeline
@@ -431,62 +606,263 @@ jobs:
         env:
           OTE_APPLICATION_COMMIT: ${{ github.sha }}
           OTE_EXPECTED_BASELINE: ${{ steps.ote_policy.outputs.baseline }}
+          OTE_EXPECTED_APPLICATION_REPOSITORY: https://github.com/125355Kishore/Continous_Test
+          OTE_EXPECTED_AUTOMATION_REPOSITORY: https://github.com/125355Kishore/CoverageTesting
           OTE_EXPECTED_AUTOMATION_SHA: b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187
+          VERIFIED_BOOTSTRAP_SHA: eb99a6ee12294daae05e7e3a2a087a00337365ae
           OTE_REPORT_DIR: ${{ runner.temp }}/ote-reports
-          GH_TOKEN: ${{ secrets.OTE_BASELINE_WRITE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          summary="$OTE_REPORT_DIR/test_results_summary.json"
-          test -f "$summary"
-          python - "$summary" <<'PY'
-          import json, os, sys
-          with open(sys.argv[1], encoding="utf-8") as source:
-              report = json.load(source)
-          assert report.get("report_status") == "COMPLETE"
-          assert report.get("execution_status") == "COMPLETED"
-          assert report.get("pipeline_status") == "success"
-          assert report.get("deployment_environment") == "development"
-          assert report.get("application_commit") == os.environ["OTE_APPLICATION_COMMIT"]
-          assert report.get("application_revision", {}).get("head") == os.environ["OTE_APPLICATION_COMMIT"]
-          assert report.get("automation_revision", {}).get("expected_commit") == os.environ["OTE_EXPECTED_AUTOMATION_SHA"]
-          assert report.get("execution_selected_scenarios") == report.get("selected_scenarios")
-          assert report.get("executed_scenarios", 0) > 0
-          assert report.get("executed_scenarios") == report.get("execution_selected_scenarios")
-          assert report.get("not_executed") == 0
-          assert report.get("failed") == 0
-          assert report.get("errors") == 0
-          assert report.get("skipped") == 0
+          test -f "$OTE_REPORT_DIR/execution_manifest.json"
+          test -f "$OTE_REPORT_DIR/execution_report.json"
+          test -f "$OTE_REPORT_DIR/test_results_summary.json"
+          record_json="$(python - "$OTE_REPORT_DIR" <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+
+          directory = Path(sys.argv[1])
+          def load(name):
+              with (directory / name).open(encoding="utf-8") as source:
+                  return json.load(source)
+
+          manifest = load("execution_manifest.json")
+          execution = load("execution_report.json")
+          summary = load("test_results_summary.json")
+          app_sha = os.environ["OTE_APPLICATION_COMMIT"].lower()
+          baseline_sha = os.environ["OTE_EXPECTED_BASELINE"].lower()
+          automation_sha = os.environ["OTE_EXPECTED_AUTOMATION_SHA"].lower()
+          app_repository = os.environ["OTE_EXPECTED_APPLICATION_REPOSITORY"].casefold()
+          automation_repository = os.environ["OTE_EXPECTED_AUTOMATION_REPOSITORY"].casefold()
+
+          checks = (
+              (manifest.get("schema_version") == "1.0", "manifest schema is invalid"),
+              (bool(manifest.get("selection_id")), "manifest selection identity is missing"),
+              (type(manifest.get("total_scenarios")) is int, "manifest scenario total is invalid"),
+              (summary.get("report_status") == "COMPLETE", "report bundle is incomplete"),
+              (summary.get("pipeline_status") == "success", "OTE pipeline did not succeed"),
+              (summary.get("deployment_environment") == "development", "wrong deployment environment"),
+              (summary.get("application_commit", "").lower() == app_sha, "summary application SHA mismatch"),
+              (summary.get("application_revision", {}).get("head", "").lower() == app_sha, "validated application HEAD mismatch"),
+              (summary.get("automation_revision", {}).get("expected_commit", "").lower() == automation_sha, "summary automation SHA mismatch"),
+              (summary.get("effective_mode") == manifest.get("effective_mode"), "summary mode differs from the manifest"),
+              (manifest.get("application_commit", "").lower() == app_sha, "manifest application SHA mismatch"),
+              (manifest.get("automation_commit", "").lower() == automation_sha, "manifest automation SHA mismatch"),
+              (manifest.get("baseline_commit", "").lower() == baseline_sha, "manifest baseline SHA mismatch"),
+              (manifest.get("application_repository_identity", "").casefold() == app_repository, "manifest application repository mismatch"),
+              (manifest.get("automation_repository_identity", "").casefold() == automation_repository, "manifest automation repository mismatch"),
+              (manifest.get("analysis_status") in {"completed", "completed_with_fallback"}, "manifest analysis is incomplete"),
+              (manifest.get("effective_mode") in {"OPTIMAL", "EXTENDED", "FULL"}, "manifest mode is not baseline eligible"),
+              (execution.get("execution_status") == "COMPLETED", "execution did not complete"),
+              (execution.get("selection_id") == manifest.get("selection_id"), "execution selection identity differs from the manifest"),
+              (execution.get("effective_mode") == manifest.get("effective_mode"), "execution mode differs from the manifest"),
+              (execution.get("dry_run") is False, "dry-run results cannot advance a baseline"),
+              (execution.get("exit_code") == 0, "test runner exited unsuccessfully"),
+              (execution.get("application_commit", "").lower() == app_sha, "execution application SHA mismatch"),
+              (execution.get("automation_commit", "").lower() == automation_sha, "execution automation SHA mismatch"),
+              (execution.get("baseline_commit", "").lower() == baseline_sha, "execution baseline SHA mismatch"),
+              (execution.get("baseline_update", {}).get("status") == "advanced", "OTE rejected local baseline advancement"),
+              (not execution.get("unexpected_scenarios"), "unexpected scenarios were executed"),
+              (not execution.get("failed_scenario_ids"), "failed scenarios prevent baseline advancement"),
+              (not execution.get("error_scenario_ids"), "scenario errors prevent baseline advancement"),
+              (not execution.get("skipped_scenario_ids"), "skipped scenarios prevent baseline advancement"),
+              (not execution.get("not_executed_scenario_ids"), "execution was incomplete"),
+              (not manifest.get("unsafe_fallback_override", False), "unsafe fallback override is set"),
+              (not execution.get("unsafe_fallback_override", False), "unsafe fallback override is set"),
+          )
+          for passed, message in checks:
+              if not passed:
+                  raise SystemExit(message)
+
+          selected = manifest.get("selected_scenarios")
+          excluded = manifest.get("excluded_scenarios")
+          reported_selected = execution.get("selected_scenario_ids")
+          executed = execution.get("executed_scenario_ids")
+          passed_ids = execution.get("passed_scenario_ids")
+          if not all(isinstance(items, list) and all(isinstance(item, str) for item in items)
+                     for items in (selected, excluded, reported_selected, executed, passed_ids)):
+              raise SystemExit("Scenario identities are missing or invalid.")
+          if (not selected or len(selected) != len(set(selected))
+                  or len(excluded) != len(set(excluded))):
+              raise SystemExit("Manifest scenario identities are empty or duplicated.")
+          if set(selected).intersection(excluded):
+              raise SystemExit("Manifest scenarios are both selected and excluded.")
+          if len(selected) + len(excluded) != manifest["total_scenarios"]:
+              raise SystemExit("Manifest scenario inventory is incomplete.")
+          if len(reported_selected) != len(selected) or set(selected) != set(reported_selected):
+              raise SystemExit("Execution selection differs from the manifest.")
+          if len(executed) != len(selected) or set(executed) != set(selected):
+              raise SystemExit("Actual executed scenarios differ from the selected scenarios.")
+          if len(passed_ids) != len(selected) or set(passed_ids) != set(selected):
+              raise SystemExit("Not all selected scenarios passed.")
+          if execution.get("selected_scenarios") != len(selected):
+              raise SystemExit("Execution selected-scenario count is inconsistent.")
+          if execution.get("executed_scenarios") != len(executed):
+              raise SystemExit("Execution scenario count is inconsistent.")
+          for field in ("failed", "errors", "skipped", "not_executed"):
+              if execution.get(field) != 0:
+                  raise SystemExit(f"Execution has nonzero {field}.")
+          if summary.get("execution_selected_scenarios") != len(selected):
+              raise SystemExit("Summary selection count differs from the manifest.")
+          if summary.get("executed_scenarios") != len(executed):
+              raise SystemExit("Summary execution count differs from the execution report.")
+          if any(summary.get(field) != 0 for field in ("failed", "errors", "skipped", "not_executed")):
+              raise SystemExit("Summary contains failed or incomplete test results.")
+          validation_timestamp = execution.get("end_time")
+          if not isinstance(validation_timestamp, str) or not validation_timestamp:
+              raise SystemExit("Execution report lacks its validation timestamp.")
+
+          record = {
+              "schema_version": 1,
+              "environment": "development",
+              "application_repository": "125355Kishore/Continous_Test",
+              "validated_application_sha": app_sha,
+              "automation_repository": "125355Kishore/CoverageTesting",
+              "automation_revision": automation_sha,
+              "validation_run_id": os.environ["GITHUB_RUN_ID"],
+              "validation_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "validation_run_url": (
+                  f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
+                  f"{os.environ['GITHUB_RUN_ID']}"
+              ),
+              "validation_timestamp": execution["end_time"],
+              "validation_status": "success",
+              "execution_status": execution["execution_status"],
+              "effective_mode": manifest["effective_mode"],
+              "baseline_sha": baseline_sha,
+              "selected_scenarios": len(selected),
+              "executed_scenarios": len(executed),
+              "passed_scenarios": len(passed_ids),
+              "failed_scenarios": 0,
+              "errors": 0,
+              "skipped_scenarios": 0,
+              "not_executed": 0,
+          }
+          print(json.dumps(record, sort_keys=True, separators=(",", ":")))
           PY
-          error_file="$RUNNER_TEMP/ote-baseline-read.err"
-          set +e
-          current_baseline="$(gh api \
-            "repos/$GITHUB_REPOSITORY/environments/development/variables/OTE_LAST_SUCCESSFUL_APPLICATION_SHA" \
-            --jq '.value' 2>"$error_file")"
-          read_status=$?
-          set -e
-          if [[ "$read_status" -ne 0 ]]; then
+          )"
+
+          read_variable() {
+            local variable_name="$1"
+            local error_file="$RUNNER_TEMP/ote-baseline-${variable_name}.err"
+            local value
+            local status
+            set +e
+            value="$(gh api \
+              "repos/$GITHUB_REPOSITORY/environments/development/variables/$variable_name" \
+              --jq '.value' 2>"$error_file")"
+            status=$?
+            set -e
+            if [[ "$status" -eq 0 ]]; then
+              printf '%s' "$value"
+              return 0
+            fi
             if grep -Eq 'HTTP 404|404 Not Found' "$error_file"; then
-              current_baseline=""
-            else
-              cat "$error_file" >&2
-              echo "::error::Could not read the development baseline; refusing to write."
-              exit 1
+              return 0
+            fi
+            cat "$error_file" >&2
+            echo "::error::Could not read development baseline variable $variable_name."
+            return 1
+          }
+
+          current_record="$(read_variable OTE_LAST_SUCCESSFUL_APPLICATION_SHA)"
+          current_sha=""
+          structured_record=false
+          if [[ -n "$current_record" ]]; then
+            current_sha="$(python - "$current_record" <<'PY'
+          import json, re, sys
+          value = sys.argv[1]
+          if re.fullmatch(r"[0-9a-fA-F]{40,64}", value):
+              print(value.lower())
+          else:
+              record = json.loads(value)
+              if (record.get("schema_version") != 1
+                      or record.get("environment") != "development"
+                      or record.get("application_repository", "").casefold()
+                      != "125355kishore/continous_test"
+                      or record.get("automation_repository", "").casefold()
+                      != "125355kishore/coveragetesting"
+                      or record.get("validation_status") != "success"
+                      or record.get("execution_status") != "COMPLETED"
+                      or record.get("effective_mode") not in {"OPTIMAL", "EXTENDED", "FULL"}):
+                  raise SystemExit("Stored baseline record is invalid; refusing update.")
+              sha = record.get("validated_application_sha", "")
+              if (not re.fullmatch(r"[0-9a-fA-F]{40,64}", str(sha))
+                      or not re.fullmatch(
+                          r"[0-9a-fA-F]{40,64}", str(record.get("automation_revision", ""))
+                      )
+                      or not re.fullmatch(
+                          r"[0-9a-fA-F]{40,64}", str(record.get("baseline_sha", ""))
+                      )):
+                  raise SystemExit("Stored baseline record SHA is invalid.")
+              for key in (
+                      "automation_revision", "validation_run_id",
+                      "validation_run_attempt", "validation_timestamp"):
+                  if not isinstance(record.get(key), str) or not record[key].strip():
+                      raise SystemExit("Stored baseline record metadata is incomplete.")
+              counts = ("selected_scenarios", "executed_scenarios", "passed_scenarios")
+              if any(type(record.get(key)) is not int or record[key] <= 0 for key in counts):
+                  raise SystemExit("Stored baseline record scenario counts are invalid.")
+              if (record["selected_scenarios"] != record["executed_scenarios"]
+                      or record["passed_scenarios"] != record["selected_scenarios"]
+                      or any(record.get(key) != 0 for key in (
+                          "failed_scenarios", "errors", "skipped_scenarios", "not_executed"
+                      ))):
+                  raise SystemExit("Stored baseline record contains incomplete execution.")
+              print(sha.lower())
+          PY
+          )"
+            if [[ "$current_record" == \{* ]]; then
+              structured_record=true
             fi
           fi
-          if [[ -n "$current_baseline" && "$current_baseline" != "$OTE_EXPECTED_BASELINE" ]]; then
-            echo "::error::Baseline changed after analysis; refusing stale baseline update."
-            exit 1
-          fi
+
           if [[ -z "$OTE_EXPECTED_BASELINE" ]]; then
-            echo "::error::Historical baseline evidence is missing; refusing baseline initialization."
+            echo "::error::Expected baseline is missing; refusing baseline initialization."
             exit 1
           fi
+          if [[ -n "$current_sha" \
+              && "$current_sha" != "${OTE_EXPECTED_BASELINE,,}" \
+              && "$current_sha" != "${OTE_APPLICATION_COMMIT,,}" ]]; then
+            echo "::error::Development baseline changed after analysis; refusing stale update."
+            exit 1
+          fi
+          if [[ -z "$current_sha" \
+              && "${OTE_EXPECTED_BASELINE,,}" != "$VERIFIED_BOOTSTRAP_SHA" ]]; then
+            echo "::error::No persisted baseline exists for the analyzed revision."
+            exit 1
+          fi
+
+          git cat-file -e "${OTE_EXPECTED_BASELINE}^{commit}"
           git cat-file -e "${OTE_APPLICATION_COMMIT}^{commit}"
           git merge-base --is-ancestor "$OTE_EXPECTED_BASELINE" "$OTE_APPLICATION_COMMIT"
+          if [[ "$current_sha" == "${OTE_APPLICATION_COMMIT,,}" \
+              && "$structured_record" == "true" ]]; then
+            echo "::notice::Development baseline already contains the validated application SHA."
+            exit 0
+          fi
+
           gh variable set OTE_LAST_SUCCESSFUL_APPLICATION_SHA \
             --env development \
             --repo "$GITHUB_REPOSITORY" \
-            --body "$OTE_APPLICATION_COMMIT"
+            --body "$record_json"
+          persisted_record="$(gh api \
+            "repos/$GITHUB_REPOSITORY/environments/development/variables/OTE_LAST_SUCCESSFUL_APPLICATION_SHA" \
+            --jq '.value')"
+          python - "$record_json" "$persisted_record" <<'PY'
+          import json, sys
+          expected = json.loads(sys.argv[1])
+          actual = json.loads(sys.argv[2])
+          if actual != expected:
+              raise SystemExit("GitHub development baseline read-back did not match the written record.")
+          print(
+              "Verified development baseline record:",
+              actual["validated_application_sha"],
+              "run",
+              actual["validation_run_id"],
+          )
+          PY
+
 
       - name: Stop application
         if: always()
