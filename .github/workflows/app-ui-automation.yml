@@ -230,7 +230,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: 125355Kishore/optimal-test-execution
-          ref: 16d4f7e25729d1fe7f0dd3f71280b94ee2d99d95
+          ref: ea311771baf34de99da15213f5cfaa12b2f09376
           path: ote
           fetch-depth: 0
           persist-credentials: false
@@ -258,6 +258,7 @@ jobs:
           MANUAL_REQUESTED_MODE: ${{ inputs.requested_mode }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VERIFIED_BOOTSTRAP_SHA: 291249fdf060d4680c2583abde12338b099d2af0
         run: |
           set -euo pipefail
 
@@ -267,7 +268,9 @@ jobs:
             first_validation=true
             case "$GITHUB_EVENT_NAME" in
               push)
-                [[ "$PUSH_BEFORE_SHA" =~ ^0+$ ]] || baseline="$PUSH_BEFORE_SHA"
+                baseline="$VERIFIED_BOOTSTRAP_SHA"
+                first_validation=false
+                echo "Using the successful development FULL-run baseline from 291249fdf060d4680c2583abde12338b099d2af0."
                 ;;
               pull_request)
                 baseline="$PULL_REQUEST_BASE_SHA"
@@ -340,7 +343,7 @@ jobs:
           echo "update_baseline=$update_baseline" >> "$GITHUB_OUTPUT"
           echo "Application revision: $GITHUB_SHA"
           echo "Automation revision: b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187"
-          echo "OTE revision: 16d4f7e25729d1fe7f0dd3f71280b94ee2d99d95"
+          echo "OTE revision: ea311771baf34de99da15213f5cfaa12b2f09376"
           echo "Requested OTE mode: $mode"
 
       - name: Validate baseline write configuration
@@ -428,6 +431,7 @@ jobs:
         env:
           OTE_APPLICATION_COMMIT: ${{ github.sha }}
           OTE_EXPECTED_BASELINE: ${{ steps.ote_policy.outputs.baseline }}
+          OTE_EXPECTED_AUTOMATION_SHA: b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187
           OTE_REPORT_DIR: ${{ runner.temp }}/ote-reports
           GH_TOKEN: ${{ secrets.OTE_BASELINE_WRITE_TOKEN }}
         run: |
@@ -435,21 +439,40 @@ jobs:
           summary="$OTE_REPORT_DIR/test_results_summary.json"
           test -f "$summary"
           python - "$summary" <<'PY'
-          import json, sys
+          import json, os, sys
           with open(sys.argv[1], encoding="utf-8") as source:
               report = json.load(source)
           assert report.get("report_status") == "COMPLETE"
           assert report.get("execution_status") == "COMPLETED"
           assert report.get("pipeline_status") == "success"
+          assert report.get("deployment_environment") == "development"
+          assert report.get("application_commit") == os.environ["OTE_APPLICATION_COMMIT"]
+          assert report.get("application_revision", {}).get("head") == os.environ["OTE_APPLICATION_COMMIT"]
+          assert report.get("automation_revision", {}).get("expected_commit") == os.environ["OTE_EXPECTED_AUTOMATION_SHA"]
+          assert report.get("execution_selected_scenarios") == report.get("selected_scenarios")
           assert report.get("executed_scenarios", 0) > 0
+          assert report.get("executed_scenarios") == report.get("execution_selected_scenarios")
           assert report.get("not_executed") == 0
           assert report.get("failed") == 0
           assert report.get("errors") == 0
           assert report.get("skipped") == 0
           PY
-          current_baseline="$(gh variable get OTE_LAST_SUCCESSFUL_APPLICATION_SHA \
-            --env development \
-            --repo "$GITHUB_REPOSITORY" 2>/dev/null || true)"
+          error_file="$RUNNER_TEMP/ote-baseline-read.err"
+          set +e
+          current_baseline="$(gh api \
+            "repos/$GITHUB_REPOSITORY/environments/development/variables/OTE_LAST_SUCCESSFUL_APPLICATION_SHA" \
+            --jq '.value' 2>"$error_file")"
+          read_status=$?
+          set -e
+          if [[ "$read_status" -ne 0 ]]; then
+            if grep -Eq 'HTTP 404|404 Not Found' "$error_file"; then
+              current_baseline=""
+            else
+              cat "$error_file" >&2
+              echo "::error::Could not read the development baseline; refusing to write."
+              exit 1
+            fi
+          fi
           if [[ -n "$current_baseline" && "$current_baseline" != "$OTE_EXPECTED_BASELINE" ]]; then
             echo "::error::Baseline changed after analysis; refusing stale baseline update."
             exit 1
