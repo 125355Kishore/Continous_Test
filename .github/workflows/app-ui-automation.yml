@@ -36,7 +36,6 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 concurrency:
   group: application-ote-development
@@ -402,138 +401,19 @@ jobs:
           echo "OTE revision: ea311771baf34de99da15213f5cfaa12b2f09376"
           echo "Requested OTE mode: $mode"
 
-      - name: Validate baseline update tooling
+      - name: Validate baseline write configuration
         if: steps.ote_policy.outputs.update_baseline == 'true'
+        env:
+          OTE_BASELINE_WRITE_TOKEN: ${{ secrets.OTE_BASELINE_TOKEN }}
         run: |
           command -v gh >/dev/null || {
             echo "::error::GitHub CLI is unavailable for the configured baseline update."
             exit 1
           }
-
-      - name: Initialize verified development baseline
-        if: >-
-          success() &&
-          github.event_name == 'push' &&
-          steps.ote_policy.outputs.update_baseline == 'true' &&
-          steps.ote_policy.outputs.baseline == 'eb99a6ee12294daae05e7e3a2a087a00337365ae'
-        working-directory: application
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERIFIED_LEGACY_BASELINE_SHA: 291249fdf060d4680c2583abde12338b099d2af0
-          VERIFIED_BOOTSTRAP_SHA: eb99a6ee12294daae05e7e3a2a087a00337365ae
-          EXPECTED_BASELINE: ${{ steps.ote_policy.outputs.baseline }}
-        run: |
-          set -euo pipefail
-          [[ "${EXPECTED_BASELINE,,}" == "$VERIFIED_BOOTSTRAP_SHA" ]] || {
-            echo "::error::Refusing bootstrap against an unexpected analysis baseline."
-            exit 1
-          }
-          git cat-file -e "${VERIFIED_LEGACY_BASELINE_SHA}^{commit}"
-          git cat-file -e "${VERIFIED_BOOTSTRAP_SHA}^{commit}"
-          git merge-base --is-ancestor "$VERIFIED_LEGACY_BASELINE_SHA" "$VERIFIED_BOOTSTRAP_SHA"
-
-          variable="OTE_LAST_SUCCESSFUL_APPLICATION_SHA"
-          error_file="$RUNNER_TEMP/ote-bootstrap-read.err"
-          set +e
-          current_record="$(gh api \
-            "repos/$GITHUB_REPOSITORY/environments/development/variables/$variable" \
-            --jq '.value' 2>"$error_file")"
-          read_status=$?
-          set -e
-          if [[ "$read_status" -ne 0 ]]; then
-            if grep -Eq 'HTTP 404|404 Not Found' "$error_file"; then
-              current_record=""
-            else
-              cat "$error_file" >&2
-              echo "::error::Could not read development baseline before initialization."
-              exit 1
-            fi
-          fi
-
-          current_sha=""
-          structured_record=false
-          if [[ -n "$current_record" ]]; then
-            current_sha="$(python - "$current_record" <<'PY'
-          import json, re, sys
-          value = sys.argv[1]
-          if re.fullmatch(r"[0-9a-fA-F]{40,64}", value):
-              print(value.lower())
-          else:
-              record = json.loads(value)
-              sha = record.get("validated_application_sha", "")
-              if (record.get("environment") != "development"
-                      or record.get("validation_status") != "success"
-                      or not re.fullmatch(r"[0-9a-fA-F]{40,64}", str(sha))):
-                  raise SystemExit("Stored baseline record is invalid; refusing initialization.")
-              print(sha.lower())
-          PY
-          )"
-            if [[ "$current_record" == \{* ]]; then
-              structured_record=true
-            fi
-          fi
-
-          if [[ -n "$current_sha" \
-              && "$current_sha" != "$VERIFIED_LEGACY_BASELINE_SHA" \
-              && "$current_sha" != "$VERIFIED_BOOTSTRAP_SHA" ]]; then
-            echo "::error::A different validated baseline already exists; refusing to overwrite it."
+          if [[ -z "$OTE_BASELINE_WRITE_TOKEN" ]]; then
+            echo "::error::Baseline updates are enabled but OTE_BASELINE_TOKEN is not configured."
             exit 1
           fi
-
-          if [[ "$current_sha" == "$VERIFIED_BOOTSTRAP_SHA" \
-              && "$structured_record" == "true" ]]; then
-            echo "::notice::Verified development baseline is already initialized."
-            exit 0
-          fi
-
-          seed_record="$(python - <<'PY'
-          import json
-          record = {
-              "schema_version": 1,
-              "environment": "development",
-              "application_repository": "125355Kishore/Continous_Test",
-              "validated_application_sha": "eb99a6ee12294daae05e7e3a2a087a00337365ae",
-              "automation_repository": "125355Kishore/CoverageTesting",
-              "automation_revision": "b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187",
-              "validation_run_id": "50243546811",
-              "validation_run_attempt": "1",
-              "validation_run_url": "https://github.com/125355Kishore/Continous_Test/actions/runs/50243546811",
-              "validation_timestamp": "2026-12-18T06:56:23Z",
-              "validation_status": "success",
-              "execution_status": "COMPLETED",
-              "effective_mode": "FULL",
-              "baseline_sha": "291249fdf060d4680c2583abde12338b099d2af0",
-              "selected_scenarios": 8,
-              "executed_scenarios": 8,
-              "passed_scenarios": 8,
-              "failed_scenarios": 0,
-              "errors": 0,
-              "skipped_scenarios": 0,
-              "not_executed": 0,
-          }
-          print(json.dumps(record, sort_keys=True, separators=(",", ":")))
-          PY
-          )"
-          gh variable set "$variable" \
-            --env development \
-            --repo "$GITHUB_REPOSITORY" \
-            --body "$seed_record"
-          persisted_record="$(gh api \
-            "repos/$GITHUB_REPOSITORY/environments/development/variables/$variable" \
-            --jq '.value')"
-          python - "$seed_record" "$persisted_record" <<'PY'
-          import json, sys
-          expected = json.loads(sys.argv[1])
-          actual = json.loads(sys.argv[2])
-          if actual != expected:
-              raise SystemExit("GitHub development baseline initialization read-back failed.")
-          print(
-              "Initialized and read back development baseline:",
-              actual["validated_application_sha"],
-              "from Run",
-              actual["validation_run_id"],
-          )
-          PY
 
       - name: Run OTE-selected or fallback Selenium and Cucumber tests
         id: ote_pipeline
@@ -611,7 +491,7 @@ jobs:
           OTE_EXPECTED_AUTOMATION_SHA: b0cda6cbdbfde9a8fbdf64cf065d508c0b1fa187
           VERIFIED_BOOTSTRAP_SHA: eb99a6ee12294daae05e7e3a2a087a00337365ae
           OTE_REPORT_DIR: ${{ runner.temp }}/ote-reports
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.OTE_BASELINE_TOKEN }}
         run: |
           set -euo pipefail
           test -f "$OTE_REPORT_DIR/execution_manifest.json"
@@ -636,6 +516,7 @@ jobs:
           automation_repository = os.environ["OTE_EXPECTED_AUTOMATION_REPOSITORY"].casefold()
 
           checks = (
+              (os.environ["GITHUB_REPOSITORY"].casefold() == "125355kishore/continous_test", "workflow repository identity mismatch"),
               (manifest.get("schema_version") == "1.0", "manifest schema is invalid"),
               (bool(manifest.get("selection_id")), "manifest selection identity is missing"),
               (type(manifest.get("total_scenarios")) is int, "manifest scenario total is invalid"),
@@ -761,8 +642,16 @@ jobs:
               return 0
             fi
             cat "$error_file" >&2
+            if grep -Eq 'HTTP 403|Resource not accessible by integration' "$error_file"; then
+              echo "::error::GitHub denied baseline access. Verify OTE_BASELINE_TOKEN is an unexpired fine-grained token scoped to this repository with Variables read/write permission."
+            fi
             echo "::error::Could not read development baseline variable $variable_name."
             return 1
+          }
+
+          [[ "${GITHUB_REPOSITORY,,}" == "125355kishore/continous_test" ]] || {
+            echo "::error::Refusing baseline access for unexpected repository $GITHUB_REPOSITORY."
+            exit 1
           }
 
           current_record="$(read_variable OTE_LAST_SUCCESSFUL_APPLICATION_SHA)"
@@ -842,10 +731,22 @@ jobs:
             exit 0
           fi
 
+          write_error_file="$RUNNER_TEMP/ote-baseline-write.err"
+          set +e
           gh variable set OTE_LAST_SUCCESSFUL_APPLICATION_SHA \
             --env development \
             --repo "$GITHUB_REPOSITORY" \
-            --body "$record_json"
+            --body "$record_json" 2>"$write_error_file"
+          write_status=$?
+          set -e
+          if [[ "$write_status" -ne 0 ]]; then
+            cat "$write_error_file" >&2
+            if grep -Eq 'HTTP 403|Resource not accessible by integration' "$write_error_file"; then
+              echo "::error::GitHub denied baseline write. Verify OTE_BASELINE_TOKEN has Variables write permission for this repository."
+            fi
+            exit "$write_status"
+          fi
+
           persisted_record="$(gh api \
             "repos/$GITHUB_REPOSITORY/environments/development/variables/OTE_LAST_SUCCESSFUL_APPLICATION_SHA" \
             --jq '.value')"
